@@ -30,6 +30,15 @@
   .ldots i { width: 6px; height: 6px; border-radius: 50%; background: #3690D8; opacity: .25; animation: ldot 1.2s infinite; }
   .ldots i:nth-child(2) { animation-delay: .2s; } .ldots i:nth-child(3) { animation-delay: .4s; }
   @keyframes ldot { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  /* 通知の確認（スマホの「許可」の前に、このページのボタンを押してもらう） */
+  #pk { position: fixed; inset: 0; z-index: 3; background: rgba(15, 35, 60, .45); display: none; align-items: center; justify-content: center; padding: 24px; font: 15px "Noto Sans JP", sans-serif; color: #1B2B3C; }
+  #pk.on { display: flex; }
+  #pk .bx { background: #fff; border-radius: 18px; padding: 22px 20px 18px; max-width: 320px; width: 100%; box-shadow: 0 10px 30px rgba(0, 0, 0, .2); display: flex; flex-direction: column; gap: 12px; text-align: center; }
+  #pk b { font-size: 17px; }
+  #pk p { margin: 0; line-height: 1.7; color: #5E6E80; font-size: 13px; }
+  #pk button { height: 46px; border-radius: 12px; border: 0; font: inherit; font-weight: 700; }
+  #pk .y { background: #3690D8; color: #fff; }
+  #pk .n { background: #EEF2F6; color: #5E6E80; }
 </style>
 </head>
 <body>
@@ -39,6 +48,7 @@
      ふだん触るのは APP_URL だけ（アプリのURLが変わったときに書き換える）。 -->
 <div id="ld" aria-live="polite"><div class="lm"></div><span>読み込み中…</span><div class="ldots"><i></i><i></i><i></i></div></div>
 <iframe id="app" title="循環器｜Micro Learning" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
+<div id="pk" role="dialog" aria-modal="true"><div class="bx"><b>通知を受け取りますか？</b><p>新しい動画が出た日に、このスマホにお知らせが届きます。<br>次に出る確認で「許可」を押してください。</p><button class="y" id="pkY">受け取る</button><button class="n" id="pkN">やめる</button></div></div>
 <script>
   const APP_URL = 'https://script.google.com/macros/s/AKfycbypMs6Axo1ylv_kDeuPIrHPT3TchtlZtF0Sxt3bQ5rTS_A953JTkaWe_vo4yQ9Y1YPcpw/exec';
   // 値を預けてよい相手：アプリ本体が動いている Google の枠だけ
@@ -62,10 +72,63 @@
     if (d.ml === 'hello' && e.source) {
       hideLoading();
       e.source.postMessage({ ml: 'store', data: stored() }, e.origin);
+      pushSrc = { w: e.source, o: e.origin };
+      pushQuiet();
+    } else if (d.ml === 'push' && e.source) {
+      pushSrc = { w: e.source, o: e.origin };
+      pushAsk();
     } else if (d.ml === 'set' && typeof d.k === 'string' && KEY.test(d.k) && typeof d.v === 'string') {
       try { localStorage.setItem(d.k, d.v); } catch (x) {}
     }
   });
+
+  // ===== スマホへの通知（Firebase Cloud Messaging）=====
+  // アプリの「設定 → 通知を受け取る」→ このページで確認 → スマホの「許可」→ 宛先をアプリに渡す（アプリがスプレッドシート側に覚えさせる）。
+  // 下の値は公開してよいもの（これだけでは通知を送れない）。送るための秘密の鍵は GAS のスクリプト プロパティにだけある。
+  const FB = {
+    apiKey: 'AIzaSyBCj0LiB0OM4MyWlR11-JJ7RmkvMYZmlFI',
+    authDomain: 'manabili-push.firebaseapp.com',
+    projectId: 'manabili-push',
+    storageBucket: 'manabili-push.firebasestorage.app',
+    messagingSenderId: '26260840611',
+    appId: '1:26260840611:web:08abc4c25bc9f9223e9f16'
+  };
+  const VAPID = 'BMHTWtG-2PfBUxm3bGKAKN2rXo7WokaaFW_LZ0KHygiJ1S_TzWHwHUZKIGe_fotrbwxzDiaRJ3v3ygKb8BaX5vM';
+  const FB_JS = 'https://www.gstatic.com/firebasejs/10.14.1/';
+  let pushSrc = null, fbm = null;
+  const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const HOME = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  function pushCan() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+  function pushReply(m) { if (pushSrc) try { pushSrc.w.postMessage(Object.assign({ ml: 'push' }, m), pushSrc.o); } catch (e) {} }
+  async function fcmToken() {
+    const reg = await navigator.serviceWorker.register('firebase-messaging-sw.js');
+    await navigator.serviceWorker.ready;
+    if (!fbm) {
+      const a = await import(FB_JS + 'firebase-app.js'), m = await import(FB_JS + 'firebase-messaging.js');
+      fbm = { m: m, x: m.getMessaging(a.initializeApp(FB)) };
+    }
+    return fbm.m.getToken(fbm.x, { vapidKey: VAPID, serviceWorkerRegistration: reg });
+  }
+  function pushSend(quiet) {
+    fcmToken().then(t => { if (t) pushReply({ st: 'token', t: t, quiet: quiet }); else if (!quiet) pushReply({ st: 'error' }); })
+      .catch(e => { console.warn('push', e); if (!quiet) pushReply({ st: 'error' }); });
+  }
+  // 開くたびに：すでに許可されていれば、宛先をそっと渡す（宛先が変わっていたらアプリが覚え直す）
+  function pushQuiet() { if (pushCan() && Notification.permission === 'granted') pushSend(true); }
+  // 「通知を受け取る」が押されたとき
+  function pushAsk() {
+    if (!pushCan()) { pushReply({ st: IOS && !HOME ? 'browser' : 'unsupported' }); return; }
+    if (Notification.permission === 'denied') { pushReply({ st: 'denied' }); return; }
+    if (Notification.permission === 'granted') { pushSend(false); return; }
+    document.getElementById('pk').classList.add('on');
+  }
+  document.getElementById('pkY').onclick = () => {
+    document.getElementById('pk').classList.remove('on');
+    Promise.resolve(Notification.requestPermission()).then(p => {
+      if (p === 'granted') pushSend(false); else pushReply({ st: p === 'denied' ? 'denied' : 'cancel' });
+    }).catch(() => pushReply({ st: 'error' }));
+  };
+  document.getElementById('pkN').onclick = () => { document.getElementById('pk').classList.remove('on'); pushReply({ st: 'cancel' }); };
 
   // 読み込み中の画面：アプリが動き出した合図（hello）で消す。合図が来なくても、枠の読み込みから15秒で消す
   function hideLoading() { document.getElementById('ld').classList.add('off'); }
